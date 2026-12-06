@@ -57,7 +57,7 @@ async def test_archived_event_hidden_and_old_confirmation_cannot_redeem(service,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tariff,amount,quantity", [("company", 390000, 6), ("sponsor", 399900, 1)])
+@pytest.mark.parametrize("tariff,amount,quantity", [("company", 450000, 6), ("sponsor", 399900, 1)])
 async def test_new_event_payment_delivery_and_admission_are_separate(
     service, tariff, amount, quantity
 ):

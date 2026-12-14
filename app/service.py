@@ -284,26 +284,75 @@ class Service:
     async def refund(self, order_id, user_id=None, late=False):
         async with self.refund_lock:
             order = self.order(order_id, user_id)
+            previous = self.db.one("SELECT * FROM refunds WHERE order_id=?", (order_id,))
+            retry = bool(previous and previous["status"] in ("canceled", "error")
+                         and user_id is not None and not late)
+            if retry:
+                with self.db.connect() as con:
+                    self.check_refund(order, con)
+                status = await self._check_refund_retry(order, previous)
+                if status is not None:
+                    return status
             with self.db.transaction() as con:
                 order = dict(con.execute("SELECT * FROM orders WHERE id=?", (order_id,)).fetchone())
                 existing = con.execute("SELECT * FROM refunds WHERE order_id=?", (order_id,)).fetchone()
-                if existing:
-                    if existing["status"] in ("succeeded", "canceled", "error"):
+                replace = False
+                if existing and existing["status"] in ("succeeded", "canceled", "error"):
+                    if existing["status"] == "succeeded" or not retry:
                         return existing["status"]
-                else:
+                    if existing["idem_key"] != previous["idem_key"]:
+                        raise BusinessError("Статус возврата изменился. Открой «Мои билеты» и проверь заказ.")
+                    replace = True
+                if not existing or replace:
                     if late:
                         if order["status"] != "late_paid":
                             raise BusinessError("Заказ не ожидает возврата.")
                     else:
+                        # Recheck after the API request: a ticket may have been used meanwhile.
                         self.check_refund(order, con)
                     payment = con.execute("SELECT id FROM payments WHERE order_id=?", (order_id,)).fetchone()
                     payload = {"payment_id": payment["id"],
                         "amount": {"value": money(order["amount"]), "currency": "RUB"},
                         "description": "Возврат заказа " + order_id, "receipt": self.receipt(order)}
-                    con.execute("INSERT INTO refunds(order_id,idem_key,payload,reason,created_at) VALUES(?,?,?,?,?)",
-                        (order_id,str(uuid.uuid4()),json.dumps(payload),"late" if late else "buyer",self.now().timestamp()))
+                    values = (str(uuid.uuid4()), json.dumps(payload), "late" if late else "buyer", self.now().timestamp())
+                    if replace:
+                        con.execute("""INSERT INTO refund_attempts
+                            (order_id,id,idem_key,payload,status,reason,created_at,archived_at)
+                            SELECT order_id,id,idem_key,payload,status,reason,created_at,?
+                            FROM refunds WHERE order_id=?""", (self.now().timestamp(), order_id))
+                        con.execute("""UPDATE refunds SET id=NULL,idem_key=?,payload=?,reason=?,created_at=?,
+                            status='creating' WHERE order_id=?""", (*values, order_id))
+                        log.info("refund_retry_requested order=%s", order_id)
+                    else:
+                        con.execute("INSERT INTO refunds(order_id,idem_key,payload,reason,created_at) VALUES(?,?,?,?,?)",
+                            (order_id, *values))
                     con.execute("UPDATE orders SET status='refund_pending',notified=0 WHERE id=?", (order_id,))
             return await self._submit_refund(self.db.one("SELECT * FROM refunds WHERE order_id=?", (order_id,)))
+
+    async def _check_refund_retry(self, order, previous):
+        payment = self.db.one("SELECT id FROM payments WHERE order_id=?", (order["id"],))
+        if not payment or not payment["id"]:
+            raise BusinessError("Платёж не найден. Напиши менеджеру для проверки возврата.")
+        if previous["id"]:
+            obj = await self.provider.get_refund(previous["id"])
+            if obj.get("id") != previous["id"] or obj.get("payment_id") != payment["id"]:
+                raise ValueError("Возврат не соответствует заказу")
+            self.check_amount(obj, order)
+            if obj.get("status") != "canceled":
+                await self.apply_refund(obj)
+                return obj["status"]
+        obj = await self.provider.get_payment(payment["id"])
+        if (obj.get("id") != payment["id"] or obj.get("test") != self.settings.test
+                or obj.get("metadata", {}).get("order_id") != order["id"]):
+            raise ValueError("Платёж не соответствует заказу или режиму")
+        self.check_amount(obj, order)
+        if obj.get("status") != "succeeded" or not obj.get("paid"):
+            raise BusinessError("Оплата не подтверждена. Напиши менеджеру для проверки возврата.")
+        if Decimal(obj.get("refunded_amount", {}).get("value", "0")) != 0:
+            raise BusinessError("По этому платежу уже есть возврат. Напиши менеджеру для проверки статуса.")
+        if not obj.get("refundable"):
+            raise BusinessError("ЮKassa пока не разрешает повторный возврат. Попробуй позже или напиши менеджеру.")
+        return None
 
     async def _submit_refund(self, refund):
         if refund["id"]:
@@ -327,7 +376,10 @@ class Service:
         obj = await self.provider.get_refund(refund_id)
         if obj.get("id") != refund_id:
             raise ValueError("Возврат не совпадает")
-        await self.apply_refund(obj)
+        # This endpoint handles refund.succeeded only. A replay of an old canceled
+        # refund must never change the state of a new attempt.
+        if obj.get("status") == "succeeded":
+            await self.apply_refund(obj)
 
     async def apply_refund(self, obj):
         payment = self.db.one("SELECT order_id FROM payments WHERE id=?", (obj.get("payment_id"),))
@@ -339,6 +391,12 @@ class Service:
         if status not in ("pending", "succeeded", "canceled"):
             raise ValueError("Неизвестный статус возврата")
         with self.db.transaction() as con:
+            archived = con.execute("SELECT status FROM refund_attempts WHERE order_id=? AND id=?",
+                                   (order["id"], obj["id"])).fetchone()
+            if archived:
+                if status == "canceled":
+                    return
+                raise ValueError("Получен изменившийся статус завершённой попытки возврата")
             refund = con.execute("SELECT * FROM refunds WHERE order_id=?", (order["id"],)).fetchone()
             if refund and refund["id"] and refund["id"] != obj["id"]:
                 raise ValueError("Другой возврат уже привязан")

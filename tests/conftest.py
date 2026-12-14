@@ -83,6 +83,7 @@ async def paid(service, tariff="company", order_id="a" * 32, user=101):
     await service.pay(order_id,user)
     p = service.db.one("SELECT * FROM payments WHERE order_id=?",(order_id,))
     obj = service.provider.payments[p["id"]]
-    obj.update(status="succeeded",paid=True,captured_at=service.provider.captured_at)
+    obj.update(status="succeeded",paid=True,captured_at=service.provider.captured_at,
+               refundable=True,refunded_amount={"value":"0.00","currency":"RUB"})
     await service.payment_webhook(p["id"])
     return order_id,p["id"]

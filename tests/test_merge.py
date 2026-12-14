@@ -5,6 +5,7 @@ import pytest
 
 from app.db import Database
 from app.service import Service
+from app.provider import ProviderError
 from conftest import FakeProvider, paid
 from scripts.merge_databases import merge_databases
 
@@ -48,3 +49,30 @@ async def test_merge_conflict_rolls_back_everything(service, tmp_path):
         merge_databases(service.db.path, current.db.path, apply=True)
     assert current.db.all("SELECT * FROM orders") == before
     assert not current.db.one("SELECT * FROM users WHERE id=101")
+
+
+@pytest.mark.asyncio
+async def test_merge_preserves_failed_refund_attempt_history(service, tmp_path):
+    order_id, _ = await paid(service, "standard")
+    service.provider.refund_error = ProviderError(definite=True)
+    with pytest.raises(ProviderError):
+        await service.refund(order_id, 101)
+    service.provider.refund_error = None
+    await service.refund(order_id, 101)
+    before = service.db.all("SELECT * FROM refund_attempts")
+    current = destination(service, tmp_path)
+    merge_databases(service.db.path, current.db.path, apply=True)
+    assert current.db.all("SELECT * FROM refund_attempts") == before
+    assert merge_databases(service.db.path, current.db.path, apply=True)["inserted"]["refund_attempts"] == 0
+
+
+@pytest.mark.asyncio
+async def test_merge_legacy_database_without_attempt_history(service, tmp_path):
+    order_id, _ = await paid(service, "standard")
+    with service.db.transaction() as con:
+        con.execute("DROP TABLE refund_attempts")
+        con.execute("DELETE FROM schema_migrations WHERE version=2")
+    current = destination(service, tmp_path)
+    merge_databases(service.db.path, current.db.path, apply=True)
+    assert current.order(order_id)["status"] == "paid"
+    assert not current.db.all("SELECT * FROM refund_attempts")

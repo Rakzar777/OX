@@ -35,6 +35,16 @@ CREATE INDEX orders_user ON orders(user_id);
 INSERT INTO schema_migrations VALUES(1);
 """
 
+REFUND_ATTEMPTS_SCHEMA = """
+CREATE TABLE refund_attempts(
+ order_id TEXT NOT NULL REFERENCES orders(id), id TEXT,
+ idem_key TEXT PRIMARY KEY, payload TEXT NOT NULL, status TEXT NOT NULL,
+ reason TEXT NOT NULL, created_at REAL NOT NULL, archived_at REAL NOT NULL
+);
+CREATE INDEX refund_attempts_order ON refund_attempts(order_id);
+INSERT INTO schema_migrations VALUES(2);
+"""
+
 
 class Database:
     def __init__(self, path):
@@ -69,6 +79,8 @@ class Database:
             con.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY)")
             if not con.execute("SELECT 1 FROM schema_migrations WHERE version=1").fetchone():
                 con.executescript("BEGIN IMMEDIATE;" + SCHEMA + "COMMIT;")
+            if not con.execute("SELECT 1 FROM schema_migrations WHERE version=2").fetchone():
+                con.executescript("BEGIN IMMEDIATE;" + REFUND_ATTEMPTS_SCHEMA + "COMMIT;")
 
     def one(self, sql, args=()):
         with self.connect() as con:

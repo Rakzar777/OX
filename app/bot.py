@@ -279,9 +279,18 @@ def build_dispatcher(service):
     async def refund(cb):
         await cb.answer()
         await cb.message.answer("Обрабатываем возврат.")
-        status = await service.refund(cb.data.split(":",1)[1],cb.from_user.id)
+        order_id = cb.data.split(":",1)[1]
+        try:
+            status = await service.refund(order_id,cb.from_user.id)
+        except ProviderError:
+            log.warning("refund_request_deferred order=%s", order_id)
+            current = service.order(order_id,cb.from_user.id)
+            status = "succeeded" if current["status"] == "refunded" else (
+                "error" if current["status"] == "paid" else "pending")
+        failed = ("Возврат не выполнен. Билеты действуют. Для повторного запроса открой «Мои билеты» "
+                  "или напиши менеджеру.")
         text = {"succeeded":"Возврат оформлен. Билеты больше недействительны.",
-            "canceled":"Возврат не выполнен. Напиши менеджеру.","error":"Возврат не выполнен. Напиши менеджеру."}.get(status,
+            "canceled":failed,"error":failed}.get(status,
             "Возврат обрабатывается. Сообщим о результате.")
         await cb.message.answer(text,reply_markup=menu(service))
 
@@ -320,7 +329,7 @@ async def notifications(bot, service):
             refund = service.db.one("SELECT status,reason FROM refunds WHERE order_id=?",(order["id"],))
             if status == "paid":
                 if refund and refund["status"] in ("canceled","error"):
-                    await bot.send_message(order["user_id"],"Возврат не выполнен. Билеты действуют. Напиши менеджеру.",reply_markup=menu(service))
+                    await bot.send_message(order["user_id"],"Возврат не выполнен. Билеты действуют. Для повторного запроса открой «Мои билеты» или напиши менеджеру.",reply_markup=menu(service))
                 else:
                     items = [t for t in service.tickets(order["user_id"]) if t["order_id"] == order["id"]]
                     for ticket in items:

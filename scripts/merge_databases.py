@@ -13,6 +13,7 @@ from pathlib import Path
 TABLES = ("users", "events", "ticket_types", "orders", "order_items", "payments", "tickets", "refunds")
 KEYS = {t: "id" for t in TABLES}
 KEYS.update(order_items="order_id", payments="order_id", refunds="order_id")
+KEYS["refund_attempts"] = "idem_key"
 
 
 def readonly(path):
@@ -34,6 +35,13 @@ def merge_databases(source, target, apply=False):
         schema = validate(src)
         if schema != validate(before) or any(not cols for cols in schema.values()):
             raise ValueError("Database schemas differ")
+        tables = list(TABLES)
+        attempt_columns = [r[1] for r in src.execute("PRAGMA table_info(refund_attempts)")]
+        if attempt_columns:
+            if attempt_columns != [r[1] for r in before.execute("PRAGMA table_info(refund_attempts)")]:
+                raise ValueError("Migrate destination before merging refund history")
+            schema["refund_attempts"] = attempt_columns
+            tables.append("refund_attempts")
         # Simulate on an in-memory copy by default; never write during a dry run.
         dst = sqlite3.connect(target if apply else ":memory:")
         try:
@@ -48,7 +56,7 @@ def merge_databases(source, target, apply=False):
             dst.execute("PRAGMA foreign_keys=ON")
             dst.execute("BEGIN IMMEDIATE")
             counts = {}
-            for table in TABLES:
+            for table in tables:
                 columns = schema[table]
                 key = KEYS[table]
                 count = 0

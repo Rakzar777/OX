@@ -1,4 +1,3 @@
-import copy
 import json
 import re
 from datetime import datetime, timezone
@@ -57,7 +56,7 @@ async def test_archived_event_hidden_and_old_confirmation_cannot_redeem(service,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tariff,amount,quantity", [("company", 450000, 6), ("sponsor", 399900, 1)])
+@pytest.mark.parametrize("tariff,amount,quantity", [("standard", 104000, 1), ("sponsor", 399900, 1)])
 async def test_new_event_payment_delivery_and_admission_are_separate(
     service, tariff, amount, quantity
 ):
@@ -120,24 +119,28 @@ async def test_new_event_payment_delivery_and_admission_are_separate(
 
 
 @pytest.mark.asyncio
-async def test_retired_preorder_preserves_paid_tickets_and_blocks_unpaid_carts(service, tmp_path):
-    catalog = json.loads(CATALOG.read_text(encoding="utf-8-sig"))
-    previous = copy.deepcopy(catalog)
+@pytest.mark.parametrize("tariff,name,price,quantity", [
+    ("preorder", "Предзаказанный", 690, 1),
+    ("company", "Компания 6 чел", 4500, 6),
+])
+async def test_retired_tariff_preserves_paid_tickets_and_blocks_unpaid_carts(
+    service, tmp_path, tariff, name, price, quantity
+):
+    previous = json.loads(CATALOG.read_text(encoding="utf-8-sig"))
     december = next(event for event in previous if event["id"] == DECEMBER)
-    december["tariffs"] = [{
-        "id": "preorder", "name": "Предзаказанный", "price": 690, "quantity": 1,
-        "description": "Предзаказ",
-    }]
+    december["tariffs"].append({
+        "id": tariff, "name": name, "price": price, "quantity": quantity, "description": name,
+    })
     previous_path = tmp_path / "before.json"
     previous_path.write_text(json.dumps(previous), encoding="utf-8")
     service.db.seed(previous_path)
     service.now = lambda: datetime.fromisoformat("2026-11-20T12:00:00+03:00")
-    for order_id in ("purchased-preorder", "unpaid-preorder"):
+    for order_id in ("purchased", "unpaid"):
         service.create_order(
-            order_id, 101, DECEMBER, "preorder", "buyer@example.com", "Покупатель", "+79991234567"
+            order_id, 101, DECEMBER, tariff, "buyer@example.com", "Покупатель", "+79991234567"
         )
-    await service.pay("purchased-preorder", 101)
-    payment = service.db.one("SELECT * FROM payments WHERE order_id='purchased-preorder'")
+    await service.pay("purchased", 101)
+    payment = service.db.one("SELECT * FROM payments WHERE order_id='purchased'")
     service.provider.payments[payment["id"]].update(
         status="succeeded", paid=True, captured_at=service.now().isoformat()
     )
@@ -145,11 +148,11 @@ async def test_retired_preorder_preserves_paid_tickets_and_blocks_unpaid_carts(s
     # A payment started before the tariff was removed may still complete.
     await service.payment_webhook(payment["id"])
     tickets = service.tickets(101)
-    assert len(tickets) == 1
-    assert service.order("purchased-preorder")["amount"] == 69000
-    assert json.loads(tickets[0]["snapshot"])["tariff"]["name"] == "Предзаказанный"
+    assert len(tickets) == quantity
+    assert service.order("purchased")["amount"] == price * 100
+    assert all(json.loads(ticket["snapshot"])["tariff"]["name"] == name for ticket in tickets)
     with pytest.raises(BusinessError, match="больше не продаётся"):
-        await service.pay("unpaid-preorder", 101)
+        await service.pay("unpaid", 101)
     assert len(service.provider.payment_keys) == 1
     service.redeem(tickets[0]["token"])
     assert service.ticket(tickets[0]["token"])["status"] == "used"

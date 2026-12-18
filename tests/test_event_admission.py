@@ -56,7 +56,7 @@ async def test_archived_event_hidden_and_old_confirmation_cannot_redeem(service,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tariff,amount,quantity", [("standard", 104000, 1), ("sponsor", 399900, 1)])
+@pytest.mark.parametrize("tariff,amount,quantity", [("standard", 120000, 1), ("vip", 205000, 1), ("sponsor", 499900, 1)])
 async def test_new_event_payment_delivery_and_admission_are_separate(
     service, tariff, amount, quantity
 ):
@@ -122,6 +122,7 @@ async def test_new_event_payment_delivery_and_admission_are_separate(
 @pytest.mark.parametrize("tariff,name,price,quantity", [
     ("preorder", "Предзаказанный", 690, 1),
     ("company", "Компания 6 чел", 4500, 6),
+    ("repost", "Билет с репостом", 940, 1),
 ])
 async def test_retired_tariff_preserves_paid_tickets_and_blocks_unpaid_carts(
     service, tmp_path, tariff, name, price, quantity

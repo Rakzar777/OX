@@ -27,7 +27,7 @@
     "sales_closed_notice": "Онлайн-продажа билетов закрыта.",
     "age": "18+",
     "tariffs": [
-      {"id": "standard", "name": "Стандарт", "price": 1250, "quantity": 1, "description": "Стандартный входной билет."},
+      {"id": "standard", "name": "Стандарт", "price": 1850, "quantity": 1, "description": "Стандартный входной билет."},
       {"id": "vip", "name": "VIP", "price": 2250, "quantity": 1, "description": "Ранний вход без общей очереди.\nПодарок на входе.\nОтдельная зона со столиками.\nVIP-бейдж гостя."}
     ]
   }
